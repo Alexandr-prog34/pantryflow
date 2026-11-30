@@ -14,8 +14,6 @@ import io.ktor.server.plugins.calllogging.CallLogging
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.server.plugins.statuspages.StatusPages
 import io.ktor.server.response.respond
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import java.util.UUID
@@ -50,5 +48,3 @@ fun Application.configureHttp() {
 
 fun ApplicationCall.uuid(name: String): UUID = parameters[name]?.asUuid()
     ?: throw InvalidInput("Missing $name")
-
-suspend fun <T> databaseCall(block: () -> T): T = withContext(Dispatchers.IO) { block() }

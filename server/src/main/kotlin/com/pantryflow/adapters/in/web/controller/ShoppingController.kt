@@ -1,6 +1,5 @@
 package com.pantryflow.adapters.`in`.web.controller
 
-import com.pantryflow.adapters.`in`.web.databaseCall
 import com.pantryflow.adapters.`in`.web.dto.CreateShoppingItemRequest
 import com.pantryflow.adapters.`in`.web.dto.PurchaseRequest
 import com.pantryflow.adapters.`in`.web.mapper.toCommand
@@ -19,20 +18,20 @@ import io.ktor.server.routing.route
 fun Route.shoppingRoutes(shopping: ShoppingUseCase) {
     route("/households/{householdId}/shopping-items") {
         get {
-            val result = databaseCall { shopping.list(call.uuid("householdId")) }
+            val result = shopping.list(call.uuid("householdId"))
             call.respond(result.map { it.toResponse() })
         }
         post {
             val command = call.receive<CreateShoppingItemRequest>().toCommand(call.uuid("householdId"))
-            call.respond(HttpStatusCode.Created, databaseCall { shopping.add(command) }.toResponse())
+            call.respond(HttpStatusCode.Created, shopping.add(command).toResponse())
         }
         post("/{itemId}/purchase") {
             val command = call.receive<PurchaseRequest>()
                 .toCommand(call.uuid("householdId"), call.uuid("itemId"))
-            call.respond(databaseCall { shopping.purchase(command) }.toResponse())
+            call.respond(shopping.purchase(command).toResponse())
         }
         delete("/{itemId}") {
-            databaseCall { shopping.delete(call.uuid("householdId"), call.uuid("itemId")) }
+            shopping.delete(call.uuid("householdId"), call.uuid("itemId"))
             call.respond(HttpStatusCode.NoContent)
         }
     }

@@ -1,6 +1,5 @@
 package com.pantryflow.adapters.`in`.web.controller
 
-import com.pantryflow.adapters.`in`.web.databaseCall
 import com.pantryflow.adapters.`in`.web.dto.CreateUserRequest
 import com.pantryflow.adapters.`in`.web.mapper.toCommand
 import com.pantryflow.adapters.`in`.web.mapper.toResponse
@@ -18,10 +17,10 @@ fun Route.userRoutes(users: UserUseCase) {
     route("/users") {
         post {
             val command = call.receive<CreateUserRequest>().toCommand()
-            call.respond(HttpStatusCode.Created, databaseCall { users.create(command) }.toResponse())
+            call.respond(HttpStatusCode.Created, users.create(command).toResponse())
         }
         get("/{userId}") {
-            call.respond(databaseCall { users.get(call.uuid("userId")) }.toResponse())
+            call.respond(users.get(call.uuid("userId")).toResponse())
         }
     }
 }

@@ -3,7 +3,7 @@ WORKDIR /app
 COPY . .
 RUN gradle installDist --no-daemon
 
-FROM eclipse-temurin:17-jre
+FROM eclipse-temurin:17-jre-alpine
 WORKDIR /app
 COPY --from=builder /app/build/install/server /app
 EXPOSE 8080

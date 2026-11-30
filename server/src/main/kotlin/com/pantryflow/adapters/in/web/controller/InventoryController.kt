@@ -1,6 +1,5 @@
 package com.pantryflow.adapters.`in`.web.controller
 
-import com.pantryflow.adapters.`in`.web.databaseCall
 import com.pantryflow.adapters.`in`.web.dto.AdjustBatchRequest
 import com.pantryflow.adapters.`in`.web.dto.CreateBatchRequest
 import com.pantryflow.adapters.`in`.web.dto.CreateProductRequest
@@ -21,31 +20,29 @@ import io.ktor.server.routing.route
 fun Route.inventoryRoutes(inventory: InventoryUseCase) {
     route("/households/{householdId}") {
         get("/products") {
-            val result = databaseCall { inventory.listProducts(call.uuid("householdId")) }
+            val result = inventory.listProducts(call.uuid("householdId"))
             call.respond(result.map { it.toResponse() })
         }
         get("/products/low-stock") {
-            val result = databaseCall { inventory.lowStock(call.uuid("householdId")) }
+            val result = inventory.lowStock(call.uuid("householdId"))
             call.respond(result.map { it.toResponse() })
         }
         post("/products") {
             val command = call.receive<CreateProductRequest>().toCommand(call.uuid("householdId"))
-            call.respond(HttpStatusCode.Created, databaseCall { inventory.createProduct(command) }.toResponse())
+            call.respond(HttpStatusCode.Created, inventory.createProduct(command).toResponse())
         }
         get("/products/{productId}/batches") {
-            val result = databaseCall { inventory.listBatches(call.uuid("householdId"), call.uuid("productId")) }
+            val result = inventory.listBatches(call.uuid("householdId"), call.uuid("productId"))
             call.respond(result.map { it.toResponse() })
         }
         post("/products/{productId}/batches") {
             val command = call.receive<CreateBatchRequest>()
                 .toCommand(call.uuid("householdId"), call.uuid("productId"))
-            call.respond(HttpStatusCode.Created, databaseCall { inventory.addBatch(command) }.toResponse())
+            call.respond(HttpStatusCode.Created, inventory.addBatch(command).toResponse())
         }
         patch("/batches/{batchId}/quantity") {
             val delta = call.receive<AdjustBatchRequest>().delta.asQuantity()
-            val result = databaseCall {
-                inventory.adjustBatch(call.uuid("householdId"), call.uuid("batchId"), delta)
-            }
+            val result = inventory.adjustBatch(call.uuid("householdId"), call.uuid("batchId"), delta)
             call.respond(result.toResponse())
         }
     }

@@ -2,3 +2,8 @@
 build
 .idea
 *.iml
+src/test
+gradle/wrapper
+gradlew
+gradlew.bat
+README.md

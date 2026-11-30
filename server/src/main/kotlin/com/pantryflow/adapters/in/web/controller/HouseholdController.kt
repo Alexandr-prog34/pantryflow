@@ -1,6 +1,5 @@
 package com.pantryflow.adapters.`in`.web.controller
 
-import com.pantryflow.adapters.`in`.web.databaseCall
 import com.pantryflow.adapters.`in`.web.dto.CreateHouseholdRequest
 import com.pantryflow.adapters.`in`.web.dto.JoinHouseholdRequest
 import com.pantryflow.adapters.`in`.web.mapper.toCommand
@@ -19,15 +18,15 @@ fun Route.householdRoutes(households: HouseholdUseCase) {
     route("/households") {
         post {
             val command = call.receive<CreateHouseholdRequest>().toCommand()
-            call.respond(HttpStatusCode.Created, databaseCall { households.create(command) }.toResponse())
+            call.respond(HttpStatusCode.Created, households.create(command).toResponse())
         }
         post("/join") {
             val command = call.receive<JoinHouseholdRequest>().toCommand()
-            call.respond(databaseCall { households.join(command) }.toResponse())
+            call.respond(households.join(command).toResponse())
         }
     }
     get("/users/{userId}/households") {
-        val result = databaseCall { households.listForUser(call.uuid("userId")) }
+        val result = households.listForUser(call.uuid("userId"))
         call.respond(result.map { it.toResponse() })
     }
 }
