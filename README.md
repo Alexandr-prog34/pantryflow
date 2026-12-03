@@ -1,143 +1,75 @@
-# PantryFlow — сервер лабораторной №1
+# PantryFlow — backend лабораторных №2 и №3
 
-PantryFlow — серверное приложение на Kotlin и Ktor для совместного учёта домашних продуктов и покупок. Проект реализован как модульный монолит с гексагональной архитектурой и одной базой PostgreSQL.
+PantryFlow помогает домохозяйству вести общий список покупок и остатки продуктов. REST API и Swagger доступны через один адрес. Дом, запасы и покупки обслуживают три отдельно запускаемых приложения на Kotlin и Ktor.
 
-## Что реализовано
+| Сервис | Ответственность | База PostgreSQL |
+| --- | --- | --- |
+| Household | Пользователи, дома, участники и приглашения | `pantryflow_household` |
+| Inventory | Каталог, партии, остатки и минимальные запасы | `pantryflow_inventory` |
+| Shopping | Список покупок и состояние проведения покупок | `pantryflow_shopping` |
 
-- Создание и получение пользователей; создание дома, вступление по коду приглашения и просмотр домов пользователя.
-- Каталог продуктов дома, учёт отдельных партий с количеством, местом хранения и сроком годности, изменение остатков и список продуктов ниже заданного минимума.
-- Общий список покупок: добавление и удаление позиций, проведение покупки. При покупке позиция получает статус `PURCHASED`, а запас пополняется новой партией в одной транзакции; повторное проведение отклоняется.
-- REST API с проверкой входных данных, ответами `400`/`404`/`409` для ожидаемых ошибок и документацией OpenAPI в Swagger UI. Данные сохраняются в PostgreSQL между перезапусками контейнеров.
-
-## Технологии и архитектура
-
-- **Kotlin/JVM 17, Ktor и Netty** — HTTP-сервер; **kotlinx.serialization** — JSON.
-- **PostgreSQL 16** — постоянное хранение; **Hibernate ORM/JPA** — работа с таблицами; **HikariCP** — пул соединений; **Flyway** — миграции схемы.
-- **Gradle** — сборка; **Docker Compose** — совместный запуск сервера и БД; **Logback** — логирование; **JUnit 5 и Ktor Test Host** — тесты.
-- Входные адаптеры Ktor вызывают сценарии через порты `application/port/in`, а сервисы обращаются к БД через `application/port/out`. Доменные сущности и правила не зависят от HTTP и JPA. Внешних сервисов и межсервисного взаимодействия нет.
+В Compose один процесс PostgreSQL обслуживает три независимые базы. Каждый сервис использует свою роль и применяет собственные миграции Flyway. Nginx направляет запросы в нужный сервис. Внутренние порты gRPC и Kafka доступны в Docker-сети. API рассчитано на локальную работу: учётные записи создаются без пароля и прав доступа.
 
 ## Запуск
 
-Нужны Docker с Docker Compose. Откройте терминал в каталоге проекта:
+1. Скопируйте `.env.example` в `.env`, если файла ещё нет. Задайте локальные пароли. Если остался `.env` первой лабы, добавьте из шаблона `HOUSEHOLD_DB_PASSWORD`, `INVENTORY_DB_PASSWORD` и `SHOPPING_DB_PASSWORD`.
+2. Выполните из корня репозитория:
+
+   ```bash
+   docker compose up --build -d --wait
+   ```
+3. Откройте [Swagger UI](http://localhost:8080/swagger) или [OpenAPI](http://localhost:8080/openapi.yaml). `GET /health` проверяет доступность REST через Household. `docker compose ps` показывает состояние каждого контейнера.
+
+Если порт занят, задайте другой `HTTP_PORT` или `DB_PORT` в `.env`. Для подключения TablePlus или DBeaver используйте `127.0.0.1:5433` по умолчанию, имя базы из таблицы, роль `household`, `inventory` или `shopping` и её пароль из `.env`.
+
+`docker compose down` останавливает backend и сохраняет тома. Тома PostgreSQL и Kafka должны сохраняться вместе. Для новых баз используется отдельный том, чтобы не менять данные первой лабы. На существующем томе изменение паролей в `.env` требует отдельно обновить роли PostgreSQL.
+
+## Проведение покупки
+
+1. Создайте пользователя и дом через `POST /api/v1/users` и `POST /api/v1/households`. Передайте ID пользователя в `ownerId`.
+2. Внутри `/api/v1/households/{householdId}` создайте продукт через `POST /products`, например с `unit: "MILLILITER"` и `minimumQuantity: "1000"`. Создайте позицию через `POST /shopping-items` с `productId` и `quantity: "1500"`.
+3. Отправьте `POST /shopping-items/{itemId}/purchase` с телом `{"storage":"FRIDGE"}`. Ответ `202 Accepted` содержит статус `PENDING`, идентификатор попытки и заголовок `Location`.
+4. Выполните GET по адресу из `Location`. В состоянии `PURCHASED` ответ содержит `batchId`, а `GET /products/{productId}/batches` покажет созданную партию. В состоянии `FAILED` поле `failure` покажет бизнес-причину. Из `FAILED` разрешена новая попытка. Повторный POST в `PENDING` возвращает текущую попытку, а после `PURCHASED` — `409 Conflict`.
+
+Поля и коды ответов описаны в [OpenAPI](server/household/src/main/resources/openapi/pantryflow.yaml). Количества передаются десятичными строками, даты — в формате `YYYY-MM-DD`.
+
+## Взаимодействие и сбои
+
+- **gRPC.** Inventory проверяет существование дома через Household. Shopping проверяет дом и продукт перед добавлением позиции. Чтения имеют общий дедлайн 1,5 секунды на вызов с повторами до трёх попыток при `UNAVAILABLE`. Отсутствующий объект возвращает REST `404`, недоступность и превышение дедлайна — `503`, неожиданный ответ gRPC — `502`. Вызовы выполняются вне транзакций обращения к своим БД.
+- **Kafka.** Shopping сохраняет `PENDING` и событие outbox в одной транзакции. Inventory атомарно обрабатывает событие, записывает идентификатор обработки и ответ в свой outbox. Shopping применяет ответ только для совпадающего `purchaseId`. Kafka может доставить событие повторно, но партия создаётся один раз. При недоступности брокера запись ждёт в БД. Offset подтверждается после фиксации результата в БД. Некорректные сообщения направляются в топики `.invalid`.
+- **Корутины.** Публикация outbox и чтение Kafka выполняются в двух фоновых корутинах, чтобы отправка не задерживала потребление и HTTP не ждал Kafka. Блокирующие gRPC и JPA вызовы из REST выполняются на `Dispatchers.IO`. При остановке сервисы завершают запросы, останавливают фоновые задачи и закрывают каналы и БД. Работу Kafka после сбоя продолжает сохранённая очередь.
+
+## Проверки
+
+Для локальной сборки нужен JDK 17. Gradle wrapper находится в `server`:
 
 ```bash
-cd /home/alex/KOTLIN/lab_1/pantryflow
-cp .env.example .env
+cd server
+./gradlew ktlintCheck test
 ```
 
-Если `.env` уже существует, повторно копировать шаблон не нужно. Откройте `.env` и замените `DB_PASSWORD` на свой пароль **для локальной PostgreSQL**. `DB_PORT=5433` — порт БД на вашем компьютере; если он занят, выберите другой. Файл `.env` не публикуйте в Git. Затем запустите оба контейнера:
+JUnit проверяет правила домена, REST, переходы покупки, повторную доставку, дедлайн и повтор gRPC. Полный сценарий с настоящими PostgreSQL, Kafka, gRPC и REST запускается из корня после старта Compose:
 
 ```bash
-docker compose up --build
+python3 scripts/test_backend.py
+python3 scripts/test_backend.py --inventory-outage
 ```
 
-При первом запуске Docker скачает образы и зависимости Gradle; это может занять несколько минут. Дождитесь запуска сервера. В другом терминале проверьте `curl http://localhost:8080/health` — ответ `ok`. Откройте **Swagger UI: [http://localhost:8080/swagger](http://localhost:8080/swagger)**. Сам OpenAPI-контракт доступен по [http://localhost:8080/openapi.yaml](http://localhost:8080/openapi.yaml). В Swagger можно раскрыть операцию, нажать **Try it out**, заполнить JSON и выполнить запрос. Маршруты указаны относительно текущего сервера, поэтому менять адрес в Swagger не нужно.
+Вторая команда временно останавливает Inventory, проверяет `503` и сохранение ожидающей покупки, затем возвращает сервис и проверяет, что партия появилась один раз. Используйте её на своём тестовом стенде. Если меняли Compose-проект, файл окружения или порт, укажите `--project`, `--env-file` или `--url`.
 
-PostgreSQL хранит данные в Docker-томе `pantryflow_pgdata`; `docker compose down` останавливает контейнеры, но сохраняет данные. Если том уже создан, оставьте в `.env` пароль, с которым БД запускалась впервые: изменение `DB_PASSWORD` не меняет пароль внутри существующей PostgreSQL. Flyway применяет миграции при старте. Для локального запуска без Docker нужен JDK 17, PostgreSQL и переменные `DB_URL`, `DB_USER`, `DB_PASSWORD`; команда: `cd server && ./gradlew run`. Тесты: `cd server && ./gradlew test`.
+## Данные первой лабораторной
 
-### Как проверить полный сценарий в Swagger
+Новые базы стартуют отдельно. Чтобы перенести данные, остановите старое приложение, но оставьте доступной старую БД. Создайте её снимок с помощью `pg_dump -Fc --data-only`, затем запустите новые сервисы, чтобы Flyway создал таблицы. Восстанавливайте данные из снимка через `pg_restore --data-only --single-transaction --no-owner --no-privileges` в пустые базы с выбором таблиц:
 
-1. `POST /api/v1/users`: создайте пользователя с `email` и `displayName`; скопируйте его `id`.
-2. `POST /api/v1/households`: передайте этот `id` как `ownerId` и укажите `name`; скопируйте `id` дома и `inviteCode`.
-3. `POST /api/v1/households/{householdId}/products`: подставьте `id` дома, создайте продукт, например `name: Milk`, `unit: MILLILITER`, `minimumQuantity: "1000"`; скопируйте `id` продукта.
-4. `POST /api/v1/households/{householdId}/shopping-items`: укажите `productId` и `quantity: "1500"`; скопируйте `id` позиции.
-5. `POST /api/v1/households/{householdId}/shopping-items/{itemId}/purchase`: укажите `storage: FRIDGE`. Ответ покажет позицию со статусом `PURCHASED` и новую партию.
-6. `GET /api/v1/households/{householdId}/products` и `GET /api/v1/households/{householdId}/products/{productId}/batches`: проверьте остаток и сохранённую партию. Повторная покупка той же позиции вернёт `409 Conflict`.
+- Household: `-t users -t households -t household_members`
+- Inventory: `-t products -t product_batches`
+- Shopping: `-t shopping_items`
 
-### Как посмотреть PostgreSQL
-
-Из каталога проекта откройте `psql` внутри контейнера — устанавливать PostgreSQL на компьютер для этого не нужно:
-
-```bash
-docker compose exec db psql -U pantryflow -d pantryflow
-```
-
-В `psql` выполните:
-
-```sql
-\dt
-SELECT id, email, display_name FROM users;
-SELECT id, name, invite_code FROM households;
-SELECT id, name, minimum_quantity FROM products;
-SELECT product_id, quantity, storage FROM product_batches;
-SELECT id, status, quantity FROM shopping_items;
-```
-
-Команда `\q` выходит из `psql`. Для DBeaver или DataGrip используйте PostgreSQL: **host** `localhost`, **port** `5433` (или ваш `DB_PORT`), **database** `pantryflow`, **user** `pantryflow`, **password** из `.env`. Порт открыт только на `127.0.0.1`; сервер внутри Compose подключается к БД по `db:5432`.
-
-В этой версии **нет входа, паролей, токенов и проверки прав доступа**. `userId` в запросах — идентификатор участника для создания или присоединения к дому. API пока предназначено для локальной лабораторной проверки, а не для публикации в интернете.
-
-## API
-
-Полный машиночитаемый контракт с телами запросов, ответами и ошибками находится в [OpenAPI YAML](server/src/main/resources/openapi/pantryflow.yaml). Swagger UI отображает его при запущенном сервере.
-
-Все пути, кроме `/health`, начинаются с `/api/v1`. Тело POST/PATCH — JSON с `Content-Type: application/json`.
-
-| Метод и путь | Тело / результат |
-| --- | --- |
-| `POST /users` | `email`, `displayName` → пользователь с `id` |
-| `GET /users/{userId}` | Пользователь |
-| `POST /households` | `ownerId`, `name` → дом с `id` и `inviteCode` |
-| `POST /households/join` | `userId`, `inviteCode` → дом |
-| `GET /users/{userId}/households` | Дома пользователя |
-| `POST /households/{householdId}/products` | `name`, `category?`, `unit`, `minimumQuantity` |
-| `GET /households/{householdId}/products` | Продукты с текущим остатком |
-| `GET /households/{householdId}/products/low-stock` | Продукты ниже минимума |
-| `POST /households/{householdId}/products/{productId}/batches` | `quantity`, `storage`, `purchasedOn?`, `expiresOn?` |
-| `GET /households/{householdId}/products/{productId}/batches` | Партии продукта |
-| `PATCH /households/{householdId}/batches/{batchId}/quantity` | `delta`, например `"-2"` |
-| `POST /households/{householdId}/shopping-items` | `productId`, `quantity` |
-| `GET /households/{householdId}/shopping-items` | Общий список покупок |
-| `POST /households/{householdId}/shopping-items/{itemId}/purchase` | `storage`, `purchasedOn?`, `expiresOn?` |
-| `DELETE /households/{householdId}/shopping-items/{itemId}` | Удалить ещё не купленную позицию |
-
-`unit`: `PIECE`, `GRAM`, `MILLILITER`. `storage`: `FRIDGE`, `FREEZER`, `CABINET`, `PANTRY`. Количества передаются строками с максимум тремя знаками после точки, даты — `YYYY-MM-DD`. Ошибки возвращаются как `{"code":"...","message":"..."}` со статусами 400, 404, 409 или 500.
-
-### Быстрая проверка
-
-```bash
-curl -s -X POST http://localhost:8080/api/v1/users \
-  -H 'Content-Type: application/json' \
-  -d '{"email":"alex@example.com","displayName":"Alex"}'
-```
-
-Возьмите `id` пользователя из ответа и подставьте его вместо `USER_ID`:
-
-```bash
-curl -s -X POST http://localhost:8080/api/v1/households \
-  -H 'Content-Type: application/json' \
-  -d '{"ownerId":"USER_ID","name":"Our home"}'
-```
-
-Из ответа возьмите `id` дома (`HOUSEHOLD_ID`), затем создайте продукт:
-
-```bash
-curl -s -X POST http://localhost:8080/api/v1/households/HOUSEHOLD_ID/products \
-  -H 'Content-Type: application/json' \
-  -d '{"name":"Milk","unit":"MILLILITER","minimumQuantity":"1000"}'
-```
+Каждую команду запускайте под ролью целевой базы. Старые позиции `PURCHASED` сохраняют статус, новые поля идентификатора попытки и партии у них пустые, поскольку первая лаба не сохраняла эту связь. Снимок и исходный том сохраняйте до проверки после переноса.
 
 ## Структура
 
-```text
-server/src/main/kotlin/com/pantryflow/
-├── domain/
-│   ├── model/              # сущности: User, Household, Product и другие
-│   ├── enums/              # роли, единицы измерения, хранение, статус
-│   ├── valueobject/        # типы с нормализацией и проверкой инвариантов
-│   └── exception/          # доменные ошибки
-├── application/
-│   ├── dto/                # команды и результаты сценариев
-│   ├── mapper/             # доменная модель → результат сценария
-│   ├── port/in/            # интерфейсы сценариев для входных адаптеров
-│   ├── port/out/           # интерфейсы хранилищ и транзакций
-│   └── service/            # бизнес-сценарии
-├── adapters/
-│   ├── in/web/             # Ktor-контроллеры, HTTP DTO и маппер
-│   └── out/jpa/            # JPA-сущности, маппер и репозитории
-└── bootstrap/              # конфигурация и соединение реализаций
-```
-
-Поток запроса: `controller → port/in → service → port/out → JPA repository → PostgreSQL`. Domain и application не импортируют Ktor, Hibernate или JDBC. Hibernate использует JPA-сущности только в выходном адаптере; SQL-схему управляет Flyway, а Hibernate её проверяет. Условные SQL-обновления защищают остаток партии от отрицательных значений и повторную покупку от двойного проведения.
-
-На этом этапе не реализованы сканирование штрихкодов, внешние каталоги, рецепты, уведомления и фоновые задания.
+- `server/household`, `server/inventory`, `server/shopping` содержат отдельные приложения, контроллеры, сервисы, адаптеры JPA и Flyway.
+- `server/contracts` содержит контракты Protobuf для gRPC и событий Kafka.
+- `server/platform` содержит общие типы, REST DTO и инфраструктуру Ktor, gRPC и JPA. `server/messaging` содержит адаптеры Kafka и outbox.
+- `server/tests` содержит тесты Kotlin. `deploy` содержит настройки Docker-сети, маршрутизации и начального создания баз.

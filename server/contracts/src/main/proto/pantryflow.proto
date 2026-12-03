@@ -1,0 +1,46 @@
+syntax = "proto3";
+
+package pantryflow.v1;
+
+option java_package = "com.pantryflow.contracts";
+option java_multiple_files = true;
+
+import "google/protobuf/empty.proto";
+
+service HouseholdDirectory {
+  rpc RequireHousehold(HouseholdRef) returns (google.protobuf.Empty);
+}
+
+service InventoryDirectory {
+  rpc RequireProduct(ProductRef) returns (google.protobuf.Empty);
+}
+
+message HouseholdRef {
+  string household_id = 1;
+}
+
+message ProductRef {
+  string household_id = 1;
+  string product_id = 2;
+}
+
+message PurchaseRequested {
+  string purchase_id = 1;
+  string household_id = 2;
+  string item_id = 3;
+  string product_id = 4;
+  string quantity = 5;
+  string storage = 6;
+  optional string purchased_on = 7;
+  optional string expires_on = 8;
+}
+
+message PurchaseResolved {
+  string purchase_id = 1;
+  string household_id = 2;
+  string item_id = 3;
+  oneof outcome {
+    string batch_id = 4;
+    string failure_code = 5;
+  }
+}

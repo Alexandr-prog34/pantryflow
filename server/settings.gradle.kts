@@ -14,3 +14,5 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "server"
+
+include("contracts", "platform", "messaging", "household", "inventory", "shopping", "tests")
