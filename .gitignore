@@ -1,17 +1,9 @@
-# IntelliJ IDEA
 .idea/
 *.iml
-
-# Gradle
 .gradle/
 **/build/
-
-# Kotlin
+.kotlin/
 /out/
-
-# macOSEF Core
 .DS_Store
-
-# Local files
 local.properties
 .env

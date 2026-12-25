@@ -86,7 +86,7 @@ class JpaInventoryRepository(
                 .setParameter("batchId", batchId)
                 .executeUpdate()
         if (changed == 0) return null
-        manager.clear() // A bulk update bypasses entities already held by the EntityManager.
+        manager.clear()
         return batch(householdId, batchId)
     }
 

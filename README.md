@@ -1,75 +1,74 @@
-# PantryFlow — backend лабораторных №2 и №3
+# PantryFlow
 
-PantryFlow помогает домохозяйству вести общий список покупок и остатки продуктов. REST API и Swagger доступны через один адрес. Дом, запасы и покупки обслуживают три отдельно запускаемых приложения на Kotlin и Ktor.
-
-| Сервис | Ответственность | База PostgreSQL |
-| --- | --- | --- |
-| Household | Пользователи, дома, участники и приглашения | `pantryflow_household` |
-| Inventory | Каталог, партии, остатки и минимальные запасы | `pantryflow_inventory` |
-| Shopping | Список покупок и состояние проведения покупок | `pantryflow_shopping` |
-
-В Compose один процесс PostgreSQL обслуживает три независимые базы. Каждый сервис использует свою роль и применяет собственные миграции Flyway. Nginx направляет запросы в нужный сервис. Внутренние порты gRPC и Kafka доступны в Docker-сети. API рассчитано на локальную работу: учётные записи создаются без пароля и прав доступа.
+PantryFlow помогает вести общие запасы и список покупок. Клиенты Android и Desktop используют один REST API. После подтверждения покупки сервер добавляет новую партию в запасы дома.
 
 ## Запуск
 
-1. Скопируйте `.env.example` в `.env`, если файла ещё нет. Задайте локальные пароли. Если остался `.env` первой лабы, добавьте из шаблона `HOUSEHOLD_DB_PASSWORD`, `INVENTORY_DB_PASSWORD` и `SHOPPING_DB_PASSWORD`.
-2. Выполните из корня репозитория:
+### Backend
 
-   ```bash
-   docker compose up --build -d --wait
-   ```
-3. Откройте [Swagger UI](http://localhost:8080/swagger) или [OpenAPI](http://localhost:8080/openapi.yaml). `GET /health` проверяет доступность REST через Household. `docker compose ps` показывает состояние каждого контейнера.
-
-Если порт занят, задайте другой `HTTP_PORT` или `DB_PORT` в `.env`. Для подключения TablePlus или DBeaver используйте `127.0.0.1:5433` по умолчанию, имя базы из таблицы, роль `household`, `inventory` или `shopping` и её пароль из `.env`.
-
-`docker compose down` останавливает backend и сохраняет тома. Тома PostgreSQL и Kafka должны сохраняться вместе. Для новых баз используется отдельный том, чтобы не менять данные первой лабы. На существующем томе изменение паролей в `.env` требует отдельно обновить роли PostgreSQL.
-
-## Проведение покупки
-
-1. Создайте пользователя и дом через `POST /api/v1/users` и `POST /api/v1/households`. Передайте ID пользователя в `ownerId`.
-2. Внутри `/api/v1/households/{householdId}` создайте продукт через `POST /products`, например с `unit: "MILLILITER"` и `minimumQuantity: "1000"`. Создайте позицию через `POST /shopping-items` с `productId` и `quantity: "1500"`.
-3. Отправьте `POST /shopping-items/{itemId}/purchase` с телом `{"storage":"FRIDGE"}`. Ответ `202 Accepted` содержит статус `PENDING`, идентификатор попытки и заголовок `Location`.
-4. Выполните GET по адресу из `Location`. В состоянии `PURCHASED` ответ содержит `batchId`, а `GET /products/{productId}/batches` покажет созданную партию. В состоянии `FAILED` поле `failure` покажет бизнес-причину. Из `FAILED` разрешена новая попытка. Повторный POST в `PENDING` возвращает текущую попытку, а после `PURCHASED` — `409 Conflict`.
-
-Поля и коды ответов описаны в [OpenAPI](server/household/src/main/resources/openapi/pantryflow.yaml). Количества передаются десятичными строками, даты — в формате `YYYY-MM-DD`.
-
-## Взаимодействие и сбои
-
-- **gRPC.** Inventory проверяет существование дома через Household. Shopping проверяет дом и продукт перед добавлением позиции. Чтения имеют общий дедлайн 1,5 секунды на вызов с повторами до трёх попыток при `UNAVAILABLE`. Отсутствующий объект возвращает REST `404`, недоступность и превышение дедлайна — `503`, неожиданный ответ gRPC — `502`. Вызовы выполняются вне транзакций обращения к своим БД.
-- **Kafka.** Shopping сохраняет `PENDING` и событие outbox в одной транзакции. Inventory атомарно обрабатывает событие, записывает идентификатор обработки и ответ в свой outbox. Shopping применяет ответ только для совпадающего `purchaseId`. Kafka может доставить событие повторно, но партия создаётся один раз. При недоступности брокера запись ждёт в БД. Offset подтверждается после фиксации результата в БД. Некорректные сообщения направляются в топики `.invalid`.
-- **Корутины.** Публикация outbox и чтение Kafka выполняются в двух фоновых корутинах, чтобы отправка не задерживала потребление и HTTP не ждал Kafka. Блокирующие gRPC и JPA вызовы из REST выполняются на `Dispatchers.IO`. При остановке сервисы завершают запросы, останавливают фоновые задачи и закрывают каналы и БД. Работу Kafka после сбоя продолжает сохранённая очередь.
-
-## Проверки
-
-Для локальной сборки нужен JDK 17. Gradle wrapper находится в `server`:
+В корне репозитория подготовьте `.env` и задайте в нём локальные пароли PostgreSQL.
 
 ```bash
-cd server
-./gradlew ktlintCheck test
+test -f .env || cp .env.example .env
+docker compose up --build -d --wait
+curl -fsS http://127.0.0.1:8080/health
 ```
 
-JUnit проверяет правила домена, REST, переходы покупки, повторную доставку, дедлайн и повтор gRPC. Полный сценарий с настоящими PostgreSQL, Kafka, gRPC и REST запускается из корня после старта Compose:
+Проверка должна вернуть `ok`. Повторный запуск с готовыми образами — `docker compose up -d --wait`. Для остановки используйте `docker compose stop`. Данные PostgreSQL и Kafka сохраняются в томах Compose.
+
+[Swagger UI](http://127.0.0.1:8080/swagger) · [OpenAPI](server/household/src/main/resources/openapi/pantryflow.yaml)
+
+### Desktop
+
+Нужен JDK 17 с поддержкой графики. На Linux запускайте из терминала рабочего стола.
 
 ```bash
+cd client
+./gradlew -PdesktopOnly :desktopApp:run
+```
+
+Адрес сервера по умолчанию — `http://127.0.0.1:8080`.
+
+### Android
+
+Откройте каталог `client` в Android Studio с поддержкой AGP 9, установите Android SDK Platform 36 и запустите модуль `androidApp` на устройстве с Android 8 (API 26) или новее. Команда для сборки APK из каталога `client`:
+
+```bash
+./gradlew :androidApp:assembleDebug
+```
+
+Эмулятор обращается к backend по `http://10.0.2.2:8080`. Для физического телефона с включённой отладкой по USB выполните `adb reverse tcp:8080 tcp:8080` и укажите `http://127.0.0.1:8080` в разделе **Сервер**. Если изменили `HTTP_PORT`, подставьте его в адрес и в обе части команды `adb reverse`.
+
+Создайте тестовый профиль прямо в приложении. На экране **Мои дома** доступен ID, по которому этот профиль можно открыть на втором устройстве. Для проверки с двумя профилями используйте код приглашения дома.
+
+## Архитектура
+
+| Сервис | Данные | База PostgreSQL |
+| --- | --- | --- |
+| Household | Профили, дома, участники и приглашения | `pantryflow_household` |
+| Inventory | Продукты, партии и остатки | `pantryflow_inventory` |
+| Shopping | Позиции списка и состояния покупок | `pantryflow_shopping` |
+
+Nginx принимает REST-запросы и маршрутизирует их к сервисам. Сервисы проверяют существование домов и продуктов через gRPC. При проведении покупки Shopping сохраняет `PENDING` и событие outbox в одной транзакции. Inventory обрабатывает запрос из Kafka и публикует результат. Shopping показывает `PURCHASED` после подтверждения. Повторная доставка события обрабатывается по идентификатору покупки.
+
+- `client/shared/src/commonMain` — Compose-экраны, состояние, валидация и Ktor REST-клиент для обеих платформ.
+- `client/androidApp` и `client/desktopApp` — запуск общего интерфейса и локальные настройки. На Android ViewModel сохраняет состояние при пересоздании Activity.
+- `server/household`, `server/inventory`, `server/shopping` — REST и gRPC-адаптеры, сценарии и хранилища сервисов.
+- `server/contracts`, `server/platform`, `server/messaging` — Protobuf-контракты, общая серверная инфраструктура и обмен через Kafka.
+- `deploy` — маршрутизация Nginx и инициализация баз. Flyway управляет схемами внутри сервисов.
+
+Backend рассчитан на локальную демонстрацию. Профиль выбирается по ID, а Docker публикует REST и PostgreSQL на loopback-интерфейсе. При подключении к PostgreSQL с компьютера используйте `127.0.0.1:5433`, роль конкретного сервиса (`household`, `inventory` или `shopping`) и её пароль из `.env`.
+
+## Проверка
+
+Из корня репозитория:
+
+```bash
+(cd client && ./gradlew -PdesktopOnly :shared:desktopTest)
+(cd server && ./gradlew ktlintCheck test)
 python3 scripts/test_backend.py
-python3 scripts/test_backend.py --inventory-outage
 ```
 
-Вторая команда временно останавливает Inventory, проверяет `503` и сохранение ожидающей покупки, затем возвращает сервис и проверяет, что партия появилась один раз. Используйте её на своём тестовом стенде. Если меняли Compose-проект, файл окружения или порт, укажите `--project`, `--env-file` или `--url`.
+Третий вызов проверяет сквозной сценарий с запущенным backend. Флаг `--inventory-outage` временно останавливает Inventory и проверяет восстановление. Используйте его на тестовом стенде.
 
-## Данные первой лабораторной
-
-Новые базы стартуют отдельно. Чтобы перенести данные, остановите старое приложение, но оставьте доступной старую БД. Создайте её снимок с помощью `pg_dump -Fc --data-only`, затем запустите новые сервисы, чтобы Flyway создал таблицы. Восстанавливайте данные из снимка через `pg_restore --data-only --single-transaction --no-owner --no-privileges` в пустые базы с выбором таблиц:
-
-- Household: `-t users -t households -t household_members`
-- Inventory: `-t products -t product_batches`
-- Shopping: `-t shopping_items`
-
-Каждую команду запускайте под ролью целевой базы. Старые позиции `PURCHASED` сохраняют статус, новые поля идентификатора попытки и партии у них пустые, поскольку первая лаба не сохраняла эту связь. Снимок и исходный том сохраняйте до проверки после переноса.
-
-## Структура
-
-- `server/household`, `server/inventory`, `server/shopping` содержат отдельные приложения, контроллеры, сервисы, адаптеры JPA и Flyway.
-- `server/contracts` содержит контракты Protobuf для gRPC и событий Kafka.
-- `server/platform` содержит общие типы, REST DTO и инфраструктуру Ktor, gRPC и JPA. `server/messaging` содержит адаптеры Kafka и outbox.
-- `server/tests` содержит тесты Kotlin. `deploy` содержит настройки Docker-сети, маршрутизации и начального создания баз.
+[Сценарии для защиты](USE_CASES.md) · [Скриншоты Desktop](screens/desktop) · [Скриншоты Android](screens/android)
